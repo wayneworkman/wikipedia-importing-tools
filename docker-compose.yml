@@ -120,6 +120,7 @@ services:
     volumes:
       - ./docker/mediawiki/LocalSettings.docker.php:/etc/mediawiki/LocalSettings.docker.php:ro
       - ./docker/mediawiki/entrypoint.sh:/usr/local/bin/wiki-entrypoint.sh:ro
+      - ./docker/mediawiki/OfflineWikipediaCompat:/var/www/html/w/extensions/OfflineWikipediaCompat:ro
     ports:
       - "${WIKI_HTTP_PORT:-8080}:80"
     healthcheck:

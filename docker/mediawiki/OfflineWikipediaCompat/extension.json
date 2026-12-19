@@ -16,6 +16,7 @@
 	},
 	"Hooks": {
 		"ParserFirstCallInit": "MediaWiki\\Extension\\OfflineWikipediaCompat\\Hooks::onParserFirstCallInit",
+		"ParserAfterTidy": "MediaWiki\\Extension\\OfflineWikipediaCompat\\Hooks::onParserAfterTidy",
 		"ScribuntoExternalLibraries": "MediaWiki\\Extension\\OfflineWikipediaCompat\\Hooks::onScribuntoExternalLibraries",
 		"SearchIndexFields": "MediaWiki\\Extension\\OfflineWikipediaCompat\\Hooks::onSearchIndexFields"
 	},

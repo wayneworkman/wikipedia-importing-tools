@@ -28,11 +28,15 @@ class Hooks {
 	}
 
 	public static function onParserFirstCallInit( Parser $parser ): void {
-		// Wikidata parser functions: return empty string so templates fall back cleanly
-		// instead of leaking literal "{{#property:...}}" into rendered HTML.
+		// Wikidata & WMF extension parser functions: return empty string so templates fall back
+		// cleanly instead of leaking literal "{{#property:...}}", "Template:SHORTDESC:", or
+		// Lua "#coordinates was not found" errors into rendered HTML.
 		$parser->setFunctionHook( 'property', [ self::class, 'renderEmptyFunction' ] );
 		$parser->setFunctionHook( 'statements', [ self::class, 'renderEmptyFunction' ] );
 		$parser->setFunctionHook( 'commaseparatedlist', [ self::class, 'renderCommaSeparatedList' ] );
+		$parser->setFunctionHook( 'shortdesc', [ self::class, 'renderEmptyFunction' ], Parser::SFH_NO_HASH );
+		$parser->setFunctionHook( 'coordinates', [ self::class, 'renderEmptyFunction' ] );
+		$parser->setFunctionHook( 'assessment', [ self::class, 'renderEmptyFunction' ] );
 
 		// Offline deterministic <math>, <chem>, and <ce>:
 		// Emits the exact <span class="mwe-math-element"><img alt="{\displaystyle ...}"/></span>
@@ -72,27 +76,43 @@ class Hooks {
 		return implode( ', ', $items );
 	}
 
-	public static function renderMathTag( ?string $input, array $args, Parser $parser, PPFrame $frame ): string {
+	public static function onParserAfterTidy( Parser $parser, string &$text ): void {
+		// Text-only offline mirrors do not store Wikimedia Commons .ogg/.wav files, causing
+		// Module:IPA to emit inline <strong class="error">Audio file "..." not found</strong>.
+		if ( str_contains( $text, 'Audio file ' ) ) {
+			$text = (string)preg_replace(
+				'/<strong class="error">Audio file (?:"[^"]*"|&quot;[^&]*&quot;) not found<\/strong>/',
+				'',
+				$text
+			);
+		}
+	}
+
+	public static function renderMathTag( ?string $input, array $args, Parser $parser, PPFrame $frame ): array|string {
 		$tex = trim( (string)$input );
 		if ( $tex === '' ) {
 			return '';
 		}
+		// Collapse raw newlines and return markerType 'nowiki' so multi-line <math> blocks
+		// inside ':'-indented lists are never split across <dd>/<p> tags by BlockLevelPass.
+		$texSingleLine = (string)preg_replace( '/\s*\r?\n\s*/', ' ', $tex );
 		$display = strtolower( trim( (string)( $args['display'] ?? '' ) ) );
 		if ( $display === 'inline' ) {
-			$wrapped = '{\textstyle ' . $tex . '}';
+			$wrapped = '{\textstyle ' . $texSingleLine . '}';
 		} else {
-			$wrapped = '{\displaystyle ' . $tex . '}';
+			$wrapped = '{\displaystyle ' . $texSingleLine . '}';
 		}
 		$altEsc = htmlspecialchars( $wrapped, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' );
-		$visEsc = htmlspecialchars( $tex, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' );
+		$visEsc = htmlspecialchars( $texSingleLine, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' );
 		$cls = $display === 'block' ? 'mwe-math-element mwe-math-element-block' : 'mwe-math-element mwe-math-element-inline';
-		return '<span class="' . $cls . '">'
+		$html = '<span class="' . $cls . '">'
 			. '<img class="mwe-math-fallback-image-inline" style="display:none" alt="' . $altEsc . '" />'
 			. '<code class="mwe-math-offline-tex">' . $visEsc . '</code>'
 			. '</span>';
+		return [ $html, 'markerType' => 'nowiki' ];
 	}
 
-	public static function renderChemTag( ?string $input, array $args, Parser $parser, PPFrame $frame ): string {
+	public static function renderChemTag( ?string $input, array $args, Parser $parser, PPFrame $frame ): array|string {
 		$chem = trim( (string)$input );
 		if ( $chem === '' ) {
 			return '';

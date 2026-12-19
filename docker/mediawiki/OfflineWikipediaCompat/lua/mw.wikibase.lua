@@ -13,6 +13,24 @@ function wikibase.setupInterface()
 	mw.wikibase = wikibase
 	package.loaded['mw.wikibase'] = wikibase
 	package.loaded['mw.wikibase.entity'] = wikibase.entity
+
+	-- Offline stubs for WMF-specific mw.ext.* Lua libraries (e.g. Module:Effective_protection_level)
+	mw.ext = mw.ext or {}
+	mw.ext.TitleBlacklist = mw.ext.TitleBlacklist or {
+		test = function()
+			return nil
+		end,
+	}
+	mw.ext.FlaggedRevs = mw.ext.FlaggedRevs or {
+		getStabilitySettings = function()
+			return nil
+		end,
+	}
+	mw.ext.data = mw.ext.data or {
+		get = function()
+			return false
+		end,
+	}
 end
 
 wikibase.entity = {}

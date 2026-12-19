@@ -126,6 +126,15 @@ Restoring on any 64-bit Linux host (with matching container versions and a spars
 
 Any tool or library targeting `https://en.wikipedia.org/w/api.php` can point its base API URL at `http://localhost:8080/w/api.php` to run completely offline with zero HTTP 429 rate limits.
 
+### Render Articles to Clean Markdown (`render_article_markdown.py`)
+
+[`render_article_markdown.py`](render_article_markdown.py) (requires `beautifulsoup4`) fetches rendered HTML (`action=parse`) from the local MediaWiki API (`http://localhost:8080/w/api.php` by default, or `WIKIPEDIA_API_URL` / `WIKI_SERVER` / `WIKI_HTTP_PORT` / `--api-url`) and converts articles into self-contained GitHub-flavored Markdown (headings, paragraphs, tables, lists, blockquotes, `[note N]` explanatory footnotes, and plain-text `<math>`, with citations, infoboxes, navboxes, and reference sections stripped):
+
+```bash
+python3 render_article_markdown.py --title "The Blitz" -o The_Blitz.md
+python3 render_article_markdown.py --title "Aktion T4" -o out.md --report out.json
+```
+
 ---
 
 ## Repository Layout
@@ -134,6 +143,7 @@ Any tool or library targeting `https://en.wikipedia.org/w/api.php` can point its
 * [`.env.example`](.env.example) — Configurable storage paths, RAM budgets, CPU limits, ports, and credentials.
 * [`docker/mediawiki/OfflineWikipediaCompat/`](docker/mediawiki/OfflineWikipediaCompat/) — Custom MediaWiki extension providing offline `<math>`/`<chem>` TeX spans, `mw.wikibase` Lua & `{{#property:}}` fallbacks, and CirrusSearch `popularity_score` / `wikibase_item` field mappings.
 * [`importer/`](importer/) — Multi-core Rust `wiki-import` CLI (`list-dumps`, `download`, `import-xml`, `import-cirrus`).
+* [`render_article_markdown.py`](render_article_markdown.py) — Local-wiki-calibrated article-to-Markdown renderer (`action=parse` DOM → clean GitHub-flavored Markdown + JSON self-audit report).
 * [`scripts/relocate_to_final.sh`](scripts/relocate_to_final.sh) — Helper to move finished NVMe/SSD build databases onto long-term storage without requiring host `sudo`.
 * [`archive/2017-debian-mwdumper/`](archive/2017-debian-mwdumper/) — Archived 2017–2018 Debian 8/9 manual guide, shell scripts, and `mwdumper-1.26.jar`.
 

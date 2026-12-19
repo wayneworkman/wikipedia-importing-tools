@@ -110,6 +110,9 @@ foreach ( $optionalExtensions as $ext ) {
 // Offline Wikipedia shims (<math>/<chem> TeX spans, mw.wikibase Lua fallback, {{#property:}}, popularity_score field)
 wfLoadExtension( 'OfflineWikipediaCompat' );
 
+// Enable WMF Cite sub-referencing (<ref name="..." details="..." />)
+$wgCiteSubReferencing = true;
+
 // Parser & Scribunto limits matched to English Wikipedia production
 // Use the classic PHP parser (matching en.wikipedia.org/w/api.php?action=parse DOM expected by render_article_markdown.py)
 $wgUseParsoidParser = false;
