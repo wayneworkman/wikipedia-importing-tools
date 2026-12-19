@@ -1,0 +1,6 @@
+.git
+archive/
+importer/target/
+*.tar.zstd
+*.sql
+*.jar

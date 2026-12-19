@@ -1,0 +1,23 @@
+{
+	"name": "OfflineWikipediaCompat",
+	"version": "1.0.0",
+	"author": "wikipedia-importing-tools",
+	"description": "Offline compatibility shims for English Wikipedia dumps: deterministic local <math>/<chem> TeX spans, graceful nil-returning mw.wikibase Lua stub & {{#property:}}/{{#statements:}} parser functions, and clean no-op handlers for external-service tags (<mapframe>, <graph>, <timeline>, <score>, <hiero>).",
+	"license-name": "The WCPULT License",
+	"type": "parserhook",
+	"requires": {
+		"MediaWiki": ">= 1.43.0"
+	},
+	"AutoloadNamespaces": {
+		"MediaWiki\\Extension\\OfflineWikipediaCompat\\": "src/"
+	},
+	"ExtensionMessagesFiles": {
+		"OfflineWikipediaCompatMagic": "OfflineWikipediaCompat.i18n.magic.php"
+	},
+	"Hooks": {
+		"ParserFirstCallInit": "MediaWiki\\Extension\\OfflineWikipediaCompat\\Hooks::onParserFirstCallInit",
+		"ScribuntoExternalLibraries": "MediaWiki\\Extension\\OfflineWikipediaCompat\\Hooks::onScribuntoExternalLibraries",
+		"SearchIndexFields": "MediaWiki\\Extension\\OfflineWikipediaCompat\\Hooks::onSearchIndexFields"
+	},
+	"manifest_version": 2
+}

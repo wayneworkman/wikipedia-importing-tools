@@ -1,0 +1,129 @@
+services:
+  init_dirs:
+    image: alpine:3.20
+    container_name: wiki_init_dirs
+    volumes:
+      - ${WIKI_MARIADB_DIR:-${WIKI_DATA_DIR:-/srv/wikipedia}/mariadb}:/mnt_mariadb
+      - ${WIKI_TSV_DIR:-${WIKI_DATA_DIR:-/srv/wikipedia}/tsv}:/mnt_tsv
+      - ${WIKI_OPENSEARCH_DIR:-${WIKI_DATA_DIR:-/srv/wikipedia}/opensearch}:/mnt_opensearch
+      - ${WIKI_DUMPS_DIR:-${WIKI_DATA_DIR:-/srv/wikipedia}/dumps}:/mnt_dumps
+    command:
+      - sh
+      - -c
+      - |
+        chmod 0777 /mnt_opensearch /mnt_tsv
+        if [ ! -d /mnt_mariadb/mysql ]; then
+          rm -rf /mnt_mariadb/* /mnt_mariadb/.[!.]* 2>/dev/null || true
+        fi
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: wiki_mariadb
+    restart: unless-stopped
+    cpus: ${MARIADB_CPUS:-12}
+    depends_on:
+      init_dirs:
+        condition: service_completed_successfully
+    command:
+      - "--innodb-buffer-pool-size=${MARIADB_BUFFER_POOL:-16G}"
+      - "--innodb-log-file-size=${MARIADB_LOG_FILE_SIZE:-2G}"
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-wikipedia}
+      MYSQL_USER: ${MYSQL_USER:-wiki}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-wiki_local_pass}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-wiki_root_local_pass}
+    volumes:
+      - ${WIKI_MARIADB_DIR:-${WIKI_DATA_DIR:-/srv/wikipedia}/mariadb}:/var/lib/mysql
+      - ${WIKI_TSV_DIR:-${WIKI_DATA_DIR:-/srv/wikipedia}/tsv}:/import
+      - ./docker/mariadb/my.cnf:/etc/mysql/conf.d/99-wiki.cnf:ro
+      - ./docker/mariadb/initdb.d:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${MARIADB_PORT:-3307}:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  opensearch:
+    image: docker-registry.wikimedia.org/repos/search-platform/cirrussearch-opensearch-image:v2.19.5-4
+    container_name: wiki_opensearch
+    restart: unless-stopped
+    cpus: ${OPENSEARCH_CPUS:-10}
+    depends_on:
+      init_dirs:
+        condition: service_completed_successfully
+    environment:
+      - discovery.type=single-node
+      - DISABLE_SECURITY_PLUGIN=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms${OPENSEARCH_HEAP:-8g} -Xmx${OPENSEARCH_HEAP:-8g}"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ${WIKI_OPENSEARCH_DIR:-${WIKI_DATA_DIR:-/srv/wikipedia}/opensearch}:/usr/share/opensearch/data
+    ports:
+      - "127.0.0.1:${OPENSEARCH_PORT:-9201}:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  redis:
+    image: redis:7-alpine
+    container_name: wiki_redis
+    restart: unless-stopped
+    command:
+      - "redis-server"
+      - "--maxmemory"
+      - "${REDIS_MAXMEMORY:-2gb}"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
+      - "--save"
+      - ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  mediawiki:
+    build:
+      context: .
+      dockerfile: docker/mediawiki/Dockerfile
+    image: wikipedia-importing-tools/mediawiki:1.47.1
+    container_name: wiki_mediawiki
+    restart: unless-stopped
+    cpus: ${MEDIAWIKI_CPUS:-12}
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      MW_DB_HOST: mariadb
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-wikipedia}
+      MYSQL_USER: ${MYSQL_USER:-wiki}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-wiki_local_pass}
+      OPENSEARCH_HOST: opensearch
+      OPENSEARCH_INTERNAL_PORT: "9200"
+      REDIS_ADDR: redis:6379
+      WIKI_SERVER: ${WIKI_SERVER:-http://localhost:8080}
+      PHP_FPM_MAX_CHILDREN: ${PHP_FPM_MAX_CHILDREN:-32}
+    volumes:
+      - ./docker/mediawiki/LocalSettings.docker.php:/etc/mediawiki/LocalSettings.docker.php:ro
+      - ./docker/mediawiki/entrypoint.sh:/usr/local/bin/wiki-entrypoint.sh:ro
+    ports:
+      - "${WIKI_HTTP_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://127.0.0.1/w/api.php?action=query&meta=siteinfo&format=json' >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 18

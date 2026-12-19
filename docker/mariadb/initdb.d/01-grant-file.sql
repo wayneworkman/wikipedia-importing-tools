@@ -1,0 +1,2 @@
+GRANT FILE ON *.* TO 'wiki'@'%';
+FLUSH PRIVILEGES;
