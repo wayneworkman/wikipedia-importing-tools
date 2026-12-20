@@ -34,17 +34,28 @@ Self-hosted, text-complete offline **English Wikipedia** mirror with **live-Wiki
 
 ## Quickstart
 
-### 1. Configure Storage, RAM, & CPU Limits in `.env`
+### 1. Configure Storage, TLS, RAM, & CPU Limits in `.env`
 
 ```bash
 cp .env.example .env
 # Edit .env to set WIKI_DATA_DIR (e.g. /srv/wikipedia), database passwords,
 # RAM budgets (MARIADB_BUFFER_POOL, OPENSEARCH_HEAP, REDIS_MAXMEMORY), and CPU caps.
 
+# Generate a name-constrained local Root CA (./certs/wiki-ca.crt) and server TLS
+# chain (./certs/wiki.{crt,key}, ECDSA P-384 + SHA-384 with localhost, machine
+# hostname, and active LAN IP SANs), and optionally trust it in your OS CA store:
+./scripts/generate_tls_cert.sh
+./scripts/trust_tls_cert.sh
+
 docker compose up -d --build
 ```
 
-On first boot, `wiki_mediawiki` automatically installs the MediaWiki 1.47 database schema, enables `PAGE_COMPRESSED=1` on core content tables, seeds MCR `slot_roles` / `content_models`, and initializes the `wikipedia_content` OpenSearch index & mappings via `CirrusSearch:UpdateSearchIndexConfig`. All four services are configured with `restart: unless-stopped` (run `docker compose stop` anytime to drop idle CPU/RAM usage to zero across reboots until `docker compose start`).
+On first boot, `wiki_mediawiki` automatically installs the MediaWiki 1.47 database schema, enables `PAGE_COMPRESSED=1` on core content tables, seeds MCR `slot_roles` / `content_models`, and initializes the `wikipedia_content` OpenSearch index & mappings via `CirrusSearch:UpdateSearchIndexConfig`.
+
+By default:
+* **HTTPS-only exposed endpoint:** Nginx serves the Web UI and Action API over TLS 1.2/1.3 + HTTP/2 on `https://localhost:8443` (and LAN IPs when `WIKI_BIND_ADDR=0.0.0.0`), with no plain HTTP port exposed. Set `WIKI_TLS_ENABLED=false` (and e.g. `WIKI_PORT=8080`, `WIKI_SERVER=http://localhost:8080`) in `.env` if you ever want plain HTTP instead.
+* **Isolated internal data stores:** `mariadb`, `opensearch`, and `redis` each sit on their own dedicated `internal: true` Docker bridge (`db_net`, `search_net`, `cache_net`) shared solely with `mediawiki`, with zero host ports published during normal operation.
+* All four services use `restart: unless-stopped` (run `docker compose stop` anytime to drop idle CPU/RAM usage to zero across reboots until `docker compose start`).
 
 > **Multi-disk NVMe/SSD → HDD build workflow (avoiding mechanical HDD random-write bottlenecks):**
 > Mechanical hard drives handle sequential `.bz2` reads well, but bottleneck severely on random MariaDB B-tree splits and OpenSearch Lucene segment merges. If your long-term `WIKI_DATA_DIR` is a spinning HDD:
@@ -71,10 +82,11 @@ set -a && source .env && set +a
 
 ### 4. Bulk-Import XML into MariaDB & CirrusSearch into OpenSearch
 
-Both subcommands maintain crash-safe checkpoints and can be safely interrupted and resumed:
+Both subcommands maintain crash-safe checkpoints and can be safely interrupted and resumed. Temporarily enable `127.0.0.1` loopback ports for the host-side `wiki-import` binary using `docker-compose.import.yml`, then return to locked-down runtime mode afterward:
 
 ```bash
 set -a && source .env && set +a
+docker compose -f docker-compose.yml -f docker-compose.import.yml up -d mariadb opensearch
 
 # 1. Load articles, redirects, templates, and Lua modules into MariaDB
 ./importer/target/release/wiki-import import-xml \
@@ -89,6 +101,9 @@ set -a && source .env && set +a
   --opensearch-url "http://127.0.0.1:${OPENSEARCH_PORT}" \
   --strip-source-text \
   --shard-workers "${IMPORT_CIRRUS_SHARD_WORKERS:-4}"
+
+# 3. Close host DB/OpenSearch ports and return to isolated runtime mode
+docker compose up -d
 ```
 
 ---
@@ -115,31 +130,34 @@ Restoring on any 64-bit Linux host (with matching container versions and a spars
 
 ## Endpoints & Programmatic Integration
 
-* **Web UI:** `http://localhost:8080/wiki/Main_Page`
-* **MediaWiki Action API:** `http://localhost:8080/w/api.php`
+* **Web UI:** `https://localhost:8443/wiki/Main_Page` (also reachable via `<hostname>:8443` / `<LAN-IP>:8443`)
+* **MediaWiki Action API:** `https://localhost:8443/w/api.php`
   * Full-text search (`CirrusSearch` + popularity/link ranking):
-    `http://localhost:8080/w/api.php?action=query&list=search&srsearch=The+Blitz&format=json`
+    `curl --cacert certs/wiki.crt 'https://localhost:8443/w/api.php?action=query&list=search&srsearch=The+Blitz&format=json'`
   * Prefix / OpenSearch autocomplete:
-    `http://localhost:8080/w/api.php?action=opensearch&search=Operation+Barb&format=json`
+    `curl --cacert certs/wiki.crt 'https://localhost:8443/w/api.php?action=opensearch&search=Operation+Barb&format=json'`
   * Full template/Lua HTML parse (ideal for Wikipedia-to-Markdown / LLM data pipelines):
-    `http://localhost:8080/w/api.php?action=parse&page=The_Blitz&prop=text|displaytitle|revid&redirects=1&format=json&formatversion=2`
+    `curl --cacert certs/wiki.crt 'https://localhost:8443/w/api.php?action=parse&page=The_Blitz&prop=text|displaytitle|revid&redirects=1&format=json&formatversion=2'`
 
-Any tool or library targeting `https://en.wikipedia.org/w/api.php` can point its base API URL at `http://localhost:8080/w/api.php` to run completely offline with zero HTTP 429 rate limits.
+Any tool or library targeting `https://en.wikipedia.org/w/api.php` can point its base API URL at `https://localhost:8443/w/api.php` (trusted system-wide after `./scripts/trust_tls_cert.sh`, or per-process via `SSL_CERT_FILE=$PWD/certs/wiki-ca.crt` / `curl --cacert certs/wiki-ca.crt`) to run completely offline with zero HTTP 429 rate limits.
 
 ### Render Articles to Clean Markdown (`render_article_markdown.py`)
 
-[`render_article_markdown.py`](render_article_markdown.py) (requires `beautifulsoup4`) fetches rendered HTML (`action=parse`) from the local MediaWiki API (`http://localhost:8080/w/api.php` by default, or `WIKIPEDIA_API_URL` / `WIKI_SERVER` / `WIKI_HTTP_PORT` / `--api-url`) and converts articles into self-contained GitHub-flavored Markdown (headings, paragraphs, tables, lists, blockquotes, `[note N]` explanatory footnotes, and plain-text `<math>`, with citations, infoboxes, navboxes, and reference sections stripped):
+[`render_article_markdown.py`](render_article_markdown.py) (requires `beautifulsoup4`) fetches rendered HTML (`action=parse`) from the local MediaWiki API (`WIKIPEDIA_API_URL` / `WIKI_SERVER` / `--api-url`) and converts articles into self-contained GitHub-flavored Markdown (headings, paragraphs, tables, lists, blockquotes, `[note N]` explanatory footnotes, and plain-text `<math>`, with citations, infoboxes, navboxes, and reference sections stripped):
 
 ```bash
-python3 render_article_markdown.py --title "The Blitz" -o The_Blitz.md
-python3 render_article_markdown.py --title "Aktion T4" -o out.md --report out.json
+WIKI_SERVER=https://localhost:8443 python3 render_article_markdown.py --title "The Blitz" -o The_Blitz.md
+WIKI_SERVER=https://localhost:8443 python3 render_article_markdown.py --title "Aktion T4" -o out.md --report out.json
 ```
 
 ---
 
 ## Repository Layout
 
-* [`docker-compose.yml`](docker-compose.yml) — MariaDB 11.4, Wikimedia `cirrussearch-opensearch-image:v2.19.5-4`, Redis 7, and MediaWiki 1.47.1 (PHP 8.3-FPM + `luasandbox` + Nginx).
+* [`docker-compose.yml`](docker-compose.yml) — MariaDB 11.4, Wikimedia `cirrussearch-opensearch-image:v2.19.5-4`, Redis 7, and MediaWiki 1.47.1 (PHP 8.3-FPM + `luasandbox` + Nginx TLS 1.2/1.3) on segmented internal networks.
+* [`docker-compose.import.yml`](docker-compose.import.yml) — Temporary `127.0.0.1` port overlay for initial `wiki-import` bulk loading.
+* [`scripts/generate_tls_cert.sh`](scripts/generate_tls_cert.sh) — Generates a `nameConstraints`-scoped local Root CA (`certs/wiki-ca.crt`) and signed ECDSA P-384 server certificate chain (`certs/wiki.crt`).
+* [`scripts/trust_tls_cert.sh`](scripts/trust_tls_cert.sh) — Additively installs (or removes with `--remove`) `certs/wiki-ca.crt` in the Ubuntu OS CA store, Chrome NSS DB, and Firefox Enterprise policy.
 * [`.env.example`](.env.example) — Configurable storage paths, RAM budgets, CPU limits, ports, and credentials.
 * [`docker/mediawiki/OfflineWikipediaCompat/`](docker/mediawiki/OfflineWikipediaCompat/) — Custom MediaWiki extension providing offline `<math>`/`<chem>` TeX spans, `mw.wikibase` Lua & `{{#property:}}` fallbacks, and CirrusSearch `popularity_score` / `wikibase_item` field mappings.
 * [`importer/`](importer/) — Multi-core Rust `wiki-import` CLI (`list-dumps`, `download`, `import-xml`, `import-cirrus`).

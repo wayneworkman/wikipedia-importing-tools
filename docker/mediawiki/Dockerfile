@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libzip-dev \
     lua5.1 \
     nginx \
+    openssl \
     pkg-config \
     python3 \
     unzip \
@@ -67,14 +68,16 @@ COPY docker/mediawiki/OfflineWikipediaCompat /var/www/html/w/extensions/OfflineW
 # PHP, PHP-FPM, Nginx, and MediaWiki configuration
 COPY docker/mediawiki/php-wiki.ini /usr/local/etc/php/conf.d/99-wiki.ini
 COPY docker/mediawiki/www.conf /usr/local/etc/php-fpm.d/zz-wiki.conf
-RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
+RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
+    && mkdir -p /etc/nginx/snippets /etc/mediawiki
+COPY docker/nginx/mediawiki-routes.conf /etc/nginx/snippets/mediawiki-routes.conf
 COPY docker/nginx/default.conf /etc/nginx/conf.d/default.conf
-RUN mkdir -p /etc/mediawiki
 COPY docker/mediawiki/LocalSettings.docker.php /etc/mediawiki/LocalSettings.docker.php
 COPY docker/mediawiki/entrypoint.sh /usr/local/bin/wiki-entrypoint.sh
-RUN chmod +x /usr/local/bin/wiki-entrypoint.sh \
+COPY docker/mediawiki/healthcheck.sh /usr/local/bin/wiki-healthcheck.sh
+RUN chmod +x /usr/local/bin/wiki-entrypoint.sh /usr/local/bin/wiki-healthcheck.sh \
     && mkdir -p /var/www/html/w/cache \
     && chown -R www-data:www-data /var/www/html/w/cache /var/www/html/w/images
 
-EXPOSE 80
+EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/wiki-entrypoint.sh"]

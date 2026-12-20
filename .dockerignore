@@ -1,4 +1,6 @@
 .git
+.env
+certs/
 archive/
 importer/target/
 *.tar.zstd

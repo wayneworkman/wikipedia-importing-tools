@@ -1,2 +1,3 @@
+DROP USER IF EXISTS 'root'@'%';
 GRANT FILE ON *.* TO 'wiki'@'%';
 FLUSH PRIVILEGES;

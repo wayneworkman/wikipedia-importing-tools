@@ -12,7 +12,39 @@ $wgMetaNamespaceTalk = "Wikipedia_talk";
 $wgScriptPath = "/w";
 $wgArticlePath = "/wiki/$1";
 $wgResourceBasePath = $wgScriptPath;
-$wgServer = getenv( 'WIKI_SERVER' ) ?: "http://localhost:8080";
+
+$wikiTlsEnabled = filter_var( getenv( 'WIKI_TLS_ENABLED' ) ?: 'false', FILTER_VALIDATE_BOOLEAN );
+$wikiDefaultPort = getenv( 'WIKI_PORT' ) ?: ( getenv( 'WIKI_HTTP_PORT' ) ?: ( $wikiTlsEnabled ? '8443' : '8080' ) );
+$wikiDefaultScheme = $wikiTlsEnabled ? 'https' : 'http';
+$wgServer = getenv( 'WIKI_SERVER' ) ?: "{$wikiDefaultScheme}://localhost:{$wikiDefaultPort}";
+
+// Preserve client host:port across localhost, machine hostname, and LAN IPs
+// while keeping Nginx's normalized $host validation against malformed Host headers.
+if ( PHP_SAPI !== 'cli' && !empty( $_SERVER['HTTP_HOST'] ) ) {
+	$safeHost = $_SERVER['HTTP_HOST'];
+	if ( preg_match( '/^(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])$/', $safeHost ) ) {
+		$reqScheme = ( ( $_SERVER['HTTPS'] ?? '' ) === 'on' || $wikiTlsEnabled ) ? 'https' : 'http';
+		$rawHostHeader = $_SERVER['HTTP_X_REQUEST_HOST'] ?? '';
+		if ( strcasecmp( $rawHostHeader, $safeHost ) === 0 ) {
+			$portSuffix = '';
+		} elseif (
+			preg_match( '/^(.+):([1-9][0-9]{0,4})$/', $rawHostHeader, $m ) &&
+			strcasecmp( $m[1], $safeHost ) === 0
+		) {
+			$portSuffix = ':' . $m[2];
+		} elseif (
+			( $reqScheme === 'https' && $wikiDefaultPort === '443' ) ||
+			( $reqScheme === 'http' && $wikiDefaultPort === '80' )
+		) {
+			$portSuffix = '';
+		} else {
+			$portSuffix = ":{$wikiDefaultPort}";
+		}
+		$wgServer = "{$reqScheme}://{$safeHost}{$portSuffix}";
+	}
+}
+$wgCookieSecure = 'detect';
+
 $wgLanguageCode = "en";
 $wgLocaltimezone = "UTC";
 

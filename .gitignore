@@ -1,4 +1,6 @@
 /.env
+/certs/*
+!/certs/.gitkeep
 /target/
 /importer/target/
 __pycache__/

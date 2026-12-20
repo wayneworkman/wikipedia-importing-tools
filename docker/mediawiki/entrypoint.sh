@@ -8,12 +8,88 @@ DB_USER="${MYSQL_USER:-wiki}"
 DB_PASS="${MYSQL_PASSWORD:-wiki_local_pass}"
 OS_HOST="${OPENSEARCH_HOST:-opensearch}"
 OS_PORT="${OPENSEARCH_INTERNAL_PORT:-9200}"
-SERVER_URL="${WIKI_SERVER:-http://localhost:8080}"
+
+TLS_RAW="${WIKI_TLS_ENABLED:-false}"
+TLS_ENABLED=0
+case "${TLS_RAW,,}" in
+    1|true|yes|on) TLS_ENABLED=1 ;;
+esac
+
+DEFAULT_PORT="${WIKI_PORT:-${WIKI_HTTP_PORT:-$([[ "${TLS_ENABLED}" -eq 1 ]] && echo 8443 || echo 8080)}}"
+DEFAULT_SCHEME="$([[ "${TLS_ENABLED}" -eq 1 ]] && echo https || echo http)"
+SERVER_URL="${WIKI_SERVER:-${DEFAULT_SCHEME}://localhost:${DEFAULT_PORT}}"
 
 export PHP_FPM_MAX_CHILDREN="${PHP_FPM_MAX_CHILDREN:-32}"
 
 mkdir -p /run/php
 chown www-data:www-data /run/php
+
+# Configure Nginx listener (HTTPS-only with TLS 1.2/1.3 or plain HTTP)
+rm -f /run/wiki-active-tls-cert
+if [[ "${TLS_ENABLED}" -eq 1 ]]; then
+    MOUNTED_CERT="/etc/mediawiki/tls/wiki.crt"
+    MOUNTED_KEY="/etc/mediawiki/tls/wiki.key"
+    if [[ -f "${MOUNTED_CERT}" && -f "${MOUNTED_KEY}" ]]; then
+        TLS_CERT="${MOUNTED_CERT}"
+        TLS_KEY="${MOUNTED_KEY}"
+        echo "[entrypoint] Enabling HTTPS using host certificate ${TLS_CERT}"
+    else
+        mkdir -p /etc/nginx/ssl
+        chmod 0700 /etc/nginx/ssl
+        TLS_CERT="/etc/nginx/ssl/wiki.crt"
+        TLS_KEY="/etc/nginx/ssl/wiki.key"
+        if [[ ! -f "${TLS_CERT}" || ! -f "${TLS_KEY}" ]]; then
+            echo "[entrypoint] No cert found in /etc/mediawiki/tls; generating ephemeral ECDSA P-384 self-signed cert..."
+            echo "[entrypoint] Tip: run ./scripts/generate_tls_cert.sh on the host to persist a cert with host/LAN SANs in ./certs/"
+            FALLBACK_SANS="DNS:localhost,IP:127.0.0.1,IP:::1"
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -sha384 -nodes -days "${WIKI_TLS_DAYS:-825}" \
+                -keyout "${TLS_KEY}" \
+                -out "${TLS_CERT}" \
+                -subj "/CN=localhost/O=Offline Wikipedia Mirror" \
+                -addext "subjectAltName=${FALLBACK_SANS}" \
+                -addext "basicConstraints=critical,CA:FALSE" \
+                -addext "keyUsage=critical,digitalSignature" \
+                -addext "extendedKeyUsage=serverAuth" \
+                -addext "subjectKeyIdentifier=hash" \
+                -addext "authorityKeyIdentifier=keyid:always" \
+                2>/dev/null
+            chmod 0600 "${TLS_KEY}"
+            chmod 0644 "${TLS_CERT}"
+        fi
+    fi
+
+    ln -sf "${TLS_CERT}" /run/wiki-active-tls-cert
+    cat > /etc/nginx/conf.d/default.conf <<EOF
+server {
+    listen 8080 ssl http2 default_server;
+    server_name _;
+
+    ssl_certificate     ${TLS_CERT};
+    ssl_certificate_key ${TLS_KEY};
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ecdh_curve X25519:secp384r1:prime256v1;
+    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;
+    ssl_prefer_server_ciphers off;
+
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    include /etc/nginx/snippets/mediawiki-routes.conf;
+}
+EOF
+else
+    echo "[entrypoint] Enabling plain HTTP (WIKI_TLS_ENABLED=false)"
+    cat > /etc/nginx/conf.d/default.conf <<'EOF'
+server {
+    listen 8080 default_server;
+    server_name _;
+
+    include /etc/nginx/snippets/mediawiki-routes.conf;
+}
+EOF
+fi
 
 echo "[entrypoint] Waiting for MariaDB at ${DB_HOST}:3306..."
 php -r '
@@ -112,6 +188,7 @@ else
     echo "[entrypoint] CirrusSearch index '${DB_NAME}_content' already present (HTTP ${OS_INDEX_HTTP}); skipping re-init."
 fi
 
+nginx -t
 echo "[entrypoint] Starting PHP-FPM (${PHP_FPM_MAX_CHILDREN} max workers) and Nginx..."
 php-fpm -D
 exec nginx -g 'daemon off;'
